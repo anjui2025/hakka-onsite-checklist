@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>114 到校服務｜現場查驗單 產生器</title>
+
+<!-- 讀 Excel、轉 PDF（需可連網以載入 CDN） -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+
+<style>
+  :root{ --ink:#1c2333; --muted:#5b6b82; --line:#cfd6e4; --head:#7aa2ff; --head-ink:#fff; --a4w:210mm; --a4h:297mm;}
+  html,body{margin:0;background:#f7f8fb;color:var(--ink);font:14px/1.5 "Noto Sans TC", system-ui, -apple-system, Segoe UI, Roboto, "Microsoft JhengHei", sans-serif;}
+  .wrap{max-width:1100px;margin:24px auto;padding:16px}
+  header{display:grid;grid-template-columns:1fr 1fr 2fr auto auto;gap:12px;align-items:center}
+  select,input[type=file],button{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:#fff;color:var(--ink)}
+  button{cursor:pointer}.btn{background:#111827;color:#fff;border:none}.btn.secondary{background:#334155}
+  .hint{grid-column:1/-1;color:var(--muted);font-size:12px;margin-top:6px}
+  .callout{background:#fff;border:1px dashed var(--line);padding:10px;border-radius:8px;color:#475569}
+  .kv{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+  .kv span{background:#eef2ff;border:1px solid #c7d2fe;border-radius:6px;padding:2px 8px;font-size:12px}
+
+  /* A4 */
+  .sheet{width:var(--a4w); min-height:var(--a4h); margin:16px auto; background:#fff;
+         box-shadow:0 6px 30px rgba(0,0,0,.08); color:#000; padding:18mm;}
+  .title{text-align:center;font-weight:700;line-height:1.4;margin-bottom:8px}
+  .title .t1{font-size:16px}.title .t2{font-size:18px}
+
+  .grid{width:100%;border-collapse:collapse;table-layout:fixed;margin:6px 0 12px}
+  .grid th,.grid td{
+    border:1px solid #000;
+    padding:6px 8px;
+    vertical-align:middle;
+    word-break: normal; /* 不要把中文硬拆字 */
+  }
+
+  .sec-h{background:var(--head);color:var(--head-ink);font-weight:700;text-align:left;padding:6px 8px}
+  .muted{color:#666;font-size:12px}.center{text-align:center}
+
+  /* 保留通用寬度 */
+  .w-25{width:25%}.w-20{width:20%}.w-15{width:15%}.w-10{width:10%}.w-35{width:35%}
+
+  /* 第一列 7 欄的精準寬度 */
+  .w-lab7{width:11%}
+  .w-val-school7{width:35%}
+  .w-val-sm7{width:10%}
+  .w-code7{width:15%; text-align:left; vertical-align:top;}
+  .nowrap{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+
+  .sign-grid td{height:28px}
+
+  table.preview{width:100%;border-collapse:collapse;font-size:12px}
+  table.preview td, table.preview th{border:1px solid #e5e7eb;padding:4px 6px}
+  table.preview td{ white-space: pre-wrap; }  /* 顯示多行內容 */
+
+  @media print{
+    body{background:#fff}
+    .wrap, header{display:none}
+    .sheet{margin:0;box-shadow:none;page-break-after:always}
+  }
+  #hdrChips{ display:none !important; }
+  .blank{display:inline-block; border-bottom:1px solid #000; min-width:4em; height:1.2em; vertical-align:baseline;}
+  
+  @media print{
+  *{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .sec-h{ background:#7aa2ff !important; color:#fff !important; }
+}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <input id="file" type="file" accept=".xlsx,.xls" title="上傳 Excel">
+    <select id="sheetSel" disabled><option>工作表</option></select>
+    <div>
+      <select id="schoolColSel" disabled><option>學校欄（自動偵測）</option></select>
+    </div>
+    <select id="school" disabled><option>請先選工作表</option></select>
+    <div style="display:flex;gap:8px">
+      <button class="btn secondary" id="btnPrint" disabled>🖨 列印 / 另存 PDF</button>
+    </div>
+    <div class="hint">步驟：上傳 Excel → 選工作表 → 確認「學校欄」→ 選學校 → 列印或匯出 PDF</div>
+  </header>
+
+  <div id="debug" class="callout" style="display:none"></div>
+
+  <div id="previewBox" class="callout" style="display:none;margin-top:12px">
+    <b id="previewTitle">資料預覽</b>
+    <div class="kv" id="hdrChips"></div>
+    <div style="overflow:auto;max-height:220px">
+      <table class="preview" id="previewTbl"></table>
+    </div>
+  </div>
+</div>
+
+<!-- === A4 可列印頁 === -->
+<div id="page" class="sheet">
+  <div class="title">
+    <div class="t1">臺北市政府客家事務委員會</div>
+    <div class="t2">114年度客家文化到校服務 現場查驗單（<span id="groupLabel">幼兒園組</span>）</div>
+  </div>
+
+  <!-- 上方 7 欄，右上角場次編號 rowspan -->
+  <table class="grid">
+    <tr>
+      <td class="w-lab7">服務學校</td>
+      <td id="服務學校" class="w-val-school7"></td>
+
+      <td class="w-lab7">活動日期：</td>
+      <td id="活動日期" class="w-val-sm7 nowrap"></td>
+
+      <td class="w-lab7">活動時間：</td>
+      <td id="活動時間" class="w-val-sm7 nowrap"></td>
+
+      <td class="w-code7">場次編號：<span id="場次編號"></span></td>
+    </tr>
+  </table>
+
+  <div class="sec-h">學校聯繫資料</div>
+  <table class="grid">
+    <tr>
+      <td class="w-20">學校地址</td><td id="學校地址" colspan="3"></td>
+      <td class="w-20">聯絡教師</td><td id="聯絡教師"></td>
+    </tr>
+    <tr>
+      <td>EMAIL</td><td id="EMAIL" colspan="3"></td>
+      <td>連絡電話</td><td id="連絡電話"></td>
+    </tr>
+    <tr>
+      <td>班級數</td><td id="班級數"></td>
+      <td>預計總人數</td><td id="預計總人數"></td>
+      <td>註</td><td></td>
+    </tr>
+    <tr>
+    <td>實際人數</td>
+    <td>男生：<span class="blank"></span> 人</td>
+    <td>女生：<span class="blank"></span> 人</td>
+    <td>合計：<span class="blank"></span> 人</td>
+    <td></td>
+    <td></td>
+  </tr>
+  </table>
+
+  <div class="sec-h">團隊講師簽到</div>
+  <table class="grid sign-grid">
+    <tr>
+      <td class="w-10 center">序</td><td class="w-35">姓名</td><td class="w-15 center">簽到</td>
+      <td class="w-10 center">序</td><td class="w-35">姓名</td><td class="w-15 center">簽到</td>
+    </tr>
+    <tbody id="teachers"></tbody>
+  </table>
+
+  <table class="grid">
+    <tr>
+      <td class="w-25">本日共計團隊人數</td>
+      <td id="共計講師數" class="center"></td>
+      <td></td><td></td><td></td><td></td>
+    </tr>
+  </table>
+
+  <div class="sec-h">活動材料簽收</div>
+  <table class="grid" id="materials">
+    <thead>
+      <tr><td class="w-35">項目</td><td class="w-15 center">數量</td><td>備註</td></tr>
+    </thead>
+    <tbody id="materialsBody"></tbody>
+  </table>
+</div>
+
+<script>
+/* ================= 基本欄位設定 ================= */
+const autoSchoolHeaderCandidates = ["申請學校","服務學校","學校","學校名稱","學校(單位)","單位"];
+const COLS = {
+  session_no: ["序","場次編號","編號"],
+  school_name: autoSchoolHeaderCandidates,
+  date: ["活動日期","日期"],
+  time: ["活動時間","時間"],
+  address: ["學校地址","地址"],
+  contact_name: ["申請教師姓名","聯絡教師","聯絡人","承辦人"],
+  phone: ["學校電話(總機)","聯絡電話","電話"],
+  ext: ["教師分機號碼","分機","Ext"],
+  email: ["電子郵件地址","Email","E-mail","EMAIL"],
+  class_people_text: ["各班人數","各班人數(逐班)","班級與人數"],
+  total_people: ["總人數","預定參加人數","預計總人數"],
+  est_class_count: ["預定參加班級數(暫時估算，開學後統一彙整修訂)","預定參加班級數","班級數"],
+  group: ["申請活動組別","活動組別","組別"]   // 加在這裡！不要在上面額外寫 COLS.group=...
+};
+
+/* ---- 講師映射（Excel 欄名 → 顯示姓名）---- */
+const TEACHER_MAP = [
+  // 第一排
+  ["巫秀鳳","巫秀鳳"], ["吳淑伶","吳淑伶"], ["蘇美娥","蘇美娥"], ["蘇玳誼","蘇玳誼"],
+  ["古秀珍","古秀珍"], ["黃喜美","黃喜美"], ["邱瑞珠","邱瑞珠"], ["黎美玲","黎美玲"],
+  ["葉菊妹","葉菊妹"], ["姚宏","姚宏"], ["余立龍","余立龍"], ["范新梅","范新梅"], ["黃瑞嬌","黃瑞嬌"],
+  // 第二排
+  ["姚恩忠","姚恩忠"], ["任德駿","任德駿"],
+  ["主霖","王主霖"], ["王主霖","王主霖"],   // 別名→正名
+  ["周思妤","周思妤"], ["周思伃","周思妤"],   // 異體字
+  ["賈祥國","賈祥國"],
+  ["芝芝","莊芝翔"], ["莊芝翔","莊芝翔"],     // 暱稱→正名
+  ["彭育琦\nKIKI","彭育琦 KIKI"],             // 表頭含換行
+  ["花生","花生"], ["亮文","亮文"], ["黃雅榆","黃雅榆"],
+  ["陳建彰","陳建彰"], ["林韋辰","林韋辰"], ["蔡宜真","蔡宜真"],
+  ["李柏儀","李柏儀"], ["陳以亭","陳以亭"], ["鄧肇文","鄧肇文"],
+  ["廖慈筠","廖慈筠"], ["吳沛蓮","吳沛蓮"], ["謝昕穎","謝昕穎"],
+  ["陳葳婕","陳葳婕"],
+  ["青玟","李青玟"], ["李青玟","李青玟"],
+  ["徐翊娟","徐翊娟"], ["李采宣","李采宣"], ["王尹貞","王尹貞"], ["郭昭伶","郭昭伶"],
+];
+
+/* ================= 小工具 ================= */
+let wb, ws, rows=[], headers=[], headerMap={};
+const $ = s=>document.querySelector(s);
+const $$ = s=>document.querySelectorAll(s);
+
+function normalize(s){ return String(s??"").trim(); }
+function includesAny(h, cands){
+  h = normalize(h);
+  if(Array.isArray(cands)) return cands.some(k=>h===k || (String(k).length>=2 && h.includes(k)));
+  return h===cands || (String(cands).length>=2 && h.includes(cands));
+}
+
+function showDebug(msg, chips=[]) {
+  const box = $("#debug");
+  box.style.display = "block";
+  box.innerHTML = `<b>偵錯：</b> ${msg}`;
+  if(chips.length){
+    const div = document.createElement("div"); div.className = "kv";
+    chips.forEach(t=>{ const sp = document.createElement("span"); sp.textContent = t; div.appendChild(sp); });
+    box.appendChild(div);
+  }
+}
+function hideDebug(){ $("#debug").style.display = "none"; }
+
+/* 預覽（可顯示前 N 列或單列） */
+function renderPreview(data, hdrs, opts = {}) {
+  const { limit = null, title = "資料預覽" } = opts;
+  const box = $("#previewBox"), chips = $("#hdrChips"), tbl = $("#previewTbl"), titleEl = $("#previewTitle");
+  box.style.display = "block"; if (titleEl) titleEl.textContent = title;
+  chips.innerHTML = ""; hdrs.forEach(h => { const sp=document.createElement("span"); sp.textContent=h; chips.appendChild(sp);});
+  tbl.innerHTML = "";
+  const thead = document.createElement("thead");
+  thead.innerHTML = `<tr>${hdrs.map(h=>`<th>${h}</th>`).join("")}</tr>`;
+  tbl.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  const rowsToRender = Array.isArray(data) ? (limit ? data.slice(0, limit) : data) : [];
+  rowsToRender.forEach(r => {
+    const tr = document.createElement("tr");
+    hdrs.forEach(h => { const td=document.createElement("td"); td.textContent = r[h] ?? ""; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  });
+  tbl.appendChild(tbody);
+}
+
+function detectHeaderMap(hdrs){
+  const map = {};
+  for(const [key, cands] of Object.entries(COLS)){
+    map[key] = hdrs.find(h => includesAny(h, Array.isArray(cands)?cands:[cands])) || "";
+  }
+  return map;
+}
+
+function rebuildSchoolDropdown(){
+  const colName = $("#schoolColSel").value;
+  const sel = $("#school");
+  sel.innerHTML = "";
+  if(!colName){ sel.disabled = true; sel.innerHTML = `<option>請先選學校欄</option>`; return; }
+  const set = new Set(rows.map(r=>normalize(r[colName])).filter(Boolean));
+  if(set.size===0){
+    sel.disabled = true;
+    sel.innerHTML = `<option>這個欄位沒有資料</option>`;
+    showDebug("在所選欄找不到任何值，請換一個欄位。");
+    return;
+  }
+  sel.disabled = false;
+  const list = [...set].sort();
+  sel.appendChild(new Option(`選學校（共 ${list.length} 筆）`, ""));
+  list.forEach(v=> sel.appendChild(new Option(v, v)));
+  hideDebug();
+}
+
+/* ================= 讀取工作表 ================= */
+function readSheet(sheetName){
+  ws = wb.Sheets[sheetName];
+  // 一般模式（第一列為表頭）
+  let data = XLSX.utils.sheet_to_json(ws, {defval:"", raw:true});
+  let hdrs = data.length ? Object.keys(data[0]) : [];
+  // 若表頭像 A,B,C 或空，改用 header:1 找真正表頭
+  const looksWrong = hdrs.every(h => /^([A-Z]+|\d+)$/.test(h)) || hdrs.length===0;
+  if(looksWrong){
+    const matrix = XLSX.utils.sheet_to_json(ws, {header:1, defval:""});
+    let headerRowIdx = matrix.findIndex(row => row.some(cell => includesAny(cell, autoSchoolHeaderCandidates) || includesAny(cell,"序")));
+    if(headerRowIdx<0) headerRowIdx = 0;
+    const headerRow = matrix[headerRowIdx].map(x=>normalize(x));
+    const range = XLSX.utils.decode_range(ws["!ref"]);
+    range.s.r = headerRowIdx;
+    ws["!ref"] = XLSX.utils.encode_range(range);
+    data = XLSX.utils.sheet_to_json(ws, {defval:"", range: ws["!ref"], raw:true});
+    hdrs = headerRow;
+  }
+  rows = data.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[normalize(k), v])));
+  headers = [...new Set(rows.flatMap(r=>Object.keys(r)))];
+  headerMap = detectHeaderMap(headers);
+
+  // 學校欄下拉
+  const schoolSel = $("#schoolColSel");
+  schoolSel.innerHTML = "";
+  const autoHit = headerMap.school_name || "";
+  if(autoHit){ schoolSel.appendChild(new Option(`（自動）${autoHit}`, autoHit)); }
+  headers.forEach(h=>{ if(h && h!==autoHit) schoolSel.appendChild(new Option(h, h)); });
+  schoolSel.disabled = false;
+  schoolSel.value = autoHit || schoolSel.options[0]?.value || "";
+
+  // 預覽 + 學校下拉
+  renderPreview(rows, headers, { limit: 5, title: "資料預覽（前 5 列）" });
+  rebuildSchoolDropdown();
+
+  // 先關掉列印按鈕
+  $("#btnPrint").disabled = true;
+}
+
+/* ================= 組別與材料 ================= */
+// 判斷是小學組/幼兒園組（優先欄位；否則用校名推）
+function detectGroup(pick, schoolName){
+  const g = String(pick("group") || "").trim();
+  if (/小學/.test(g)) return "小學組";
+  if (/幼兒/.test(g)) return "幼兒園組";
+  const name = String(schoolName || "");
+  if (/幼兒/.test(name) || /非營利/.test(name)) return "幼兒園組";
+  return "小學組"; // 預設
+}
+
+// 依組別渲染材料清單
+function renderMaterials(group, classCount, totalPeople){
+  const body = document.getElementById("materialsBody");
+  body.innerHTML = "";
+  const addRow = (item, qty, note="")=>{
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${item}</td><td class="center">${qty}</td><td>${note}</td>`;
+    body.appendChild(tr);
+  };
+  if(group === "小學組"){
+    addRow("遊戲獎品箱（含魔術方塊、竹蜻蜓及貼紙）", "1箱",
+           "1. 教師問卷煩請填寫後送至市府公文交換信箱，或郵寄至臺北市政府客家事務委員會。");
+    addRow("遊戲教具組（含遊戲底圖、遊戲卡牌、計分卡）", (classCount||0) + "套",
+           "2. 材料費請交給領隊，並先領取臨時收據。");
+    addRow("親子學習單", (totalPeople||0) + "張", "簽名：");
+    addRow("班級創作diy材料（起屋）", (classCount||0) + "套");
+    addRow("個人diy材料（風箏）", (totalPeople||0) + "套");
+    addRow("紀念品", (totalPeople||0) + "個");
+  }else{
+    addRow("幼兒園DIY材料01（集體創作）", (classCount||0) + "套",
+           "教師問卷煩請填寫後送至市府公文交換信箱，或郵寄至臺北市政府客家事務委員會。");
+    addRow("幼兒DIY材料02（陀螺）", (totalPeople||0) + "個",
+           "材料費請交給領隊，並先領取臨時收據。");
+    addRow("幼兒學習單（遊戲手冊/貼紙）", (totalPeople||0) + "本");
+    addRow("紀念品", (totalPeople||0) + "份", "幼兒園簽名：");
+  }
+}
+
+/* ================= 事件 ================= */
+$("#file").addEventListener("change", async (e)=>{
+  const f = e.target.files[0]; if(!f) return;
+  const buf = await f.arrayBuffer();
+  wb = XLSX.read(buf, {type:"array"});
+  const sh = $("#sheetSel");
+  sh.innerHTML = "";
+  wb.SheetNames.forEach((n,i)=> sh.appendChild(new Option(n, n, i===0, i===0)));
+  sh.disabled = false;
+  readSheet(wb.SheetNames[0]);
+});
+$("#sheetSel").addEventListener("change", e=> readSheet(e.target.value));
+$("#schoolColSel").addEventListener("change", rebuildSchoolDropdown);
+
+$("#school").addEventListener("change", ()=>{
+  const schoolCol = $("#schoolColSel").value;
+  const name = $("#school").value;
+  if(!schoolCol || !name){ clearForm(); return; }
+  const r = rows.find(row => String(row[schoolCol]??"").trim()===name);
+  if(!r){ clearForm(); showDebug("在此工作表找不到這筆資料，請檢查學校欄是否選對。"); return; }
+  renderPreview([r], headers, { title: `已選學校資料預覽：${name}` });
+
+  // 欄位對應 / 轉型工具
+  const pick = k => r[ headerMap[k] || "" ] ?? "";
+  const cleanInt = (v, d=0)=> { const m = String(v).match(/\d+/); return m?parseInt(m[0],10):d; };
+
+  // 基礎資料
+  const totalPeople = cleanInt(pick("total_people"),0);
+  let classCount = 0;
+  const txt = String(pick("class_people_text")).trim();
+  if(txt){ classCount = txt.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).length; }
+  else{ classCount = cleanInt(pick("est_class_count"), 0); }
+
+  // 自動判斷組別 + 換標題 + 渲染材料
+  const group = detectGroup(pick, name);
+  document.getElementById("groupLabel").textContent = group;
+  renderMaterials(group, classCount, totalPeople);
+
+  // 電話 + 分機
+  const phone = (()=> {
+    const tel = String(pick("phone")||"").trim();
+    const ext = String(pick("ext")||"").trim();
+    return ext && !["無","無分機","0"].includes(ext) ? `${tel} 分機${ext}` : tel;
+  })();
+
+  // === 講師：Excel 欄位有值就算出勤；若內容含「休」則排除 ===
+  const pickedNames = [];
+  TEACHER_MAP.forEach(([col, display])=>{
+    const raw = String(r[col] ?? "").trim();
+    if(!raw) return;
+    if(raw.includes("休")) return;
+    pickedNames.push(display);
+  });
+  const teachers = [...new Set(pickedNames)];
+
+  /* 帶到畫面 */
+  setText("服務學校", name);
+  setText("活動日期", formatDateCell(pick("date")));
+  setText("活動時間", formatTimeCell(pick("time")));
+  setText("場次編號", pick("session_no"));
+  setText("學校地址", pick("address"));
+  setText("聯絡教師", pick("contact_name"));
+  setText("EMAIL", pick("email"));
+  setText("連絡電話", phone);
+  setText("班級數", classCount ? `${classCount}班` : "");
+  setText("預計總人數", totalPeople ? `${totalPeople}人` : "");
+
+  /* 簽到表：動態加行，至少 6 行 */
+  const rowsNeeded = Math.max(6, Math.ceil(teachers.length / 2));
+  const tb = $("#teachers");
+  tb.innerHTML = "";
+  for(let i = 0; i < rowsNeeded; i++){
+    const Lno = 1 + i, Rno = rowsNeeded + 1 + i;
+    const Lname = teachers[i] || "", Rname = teachers[rowsNeeded + i] || "";
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="center">${Lno}</td><td>${Lname}</td><td></td>
+      <td class="center">${Rno}</td><td>${Rname}</td><td></td>
+    `;
+    tb.appendChild(tr);
+  }
+  setText("共計講師數", teachers.length ? `${teachers.length}人` : "");
+
+  $("#btnPrint").disabled = false;
+  hideDebug();
+});
+
+/* 小工具函式 */
+function setText(id, val){ const el=document.getElementById(id); if(el) el.textContent = val??""; }
+function clearForm(){ $$("#page [id]").forEach(el=>{ if(el.id) el.textContent=""; }); $("#teachers").innerHTML=""; }
+
+/* 列印 / 另存為 PDF */
+$("#btnPrint").addEventListener("click", ()=> window.print());
+
+/* ================= 日期 / 時間格式化 ================= */
+function pad2(n){ return String(n).padStart(2,"0"); }
+function parseExcelDateNumber(n){
+  try{ const o = XLSX.SSF.parse_date_code(n); return o && typeof o.y==="number" ? o : null; }
+  catch{ return null; }
+}
+function formatDateCell(v){
+  if(typeof v === "number"){ const o = parseExcelDateNumber(v); if(o) return `${o.m}月${o.d}日`; }
+  const s = String(v||"").replace(/\s+/g," ").trim(); if(!s) return "";
+  let m = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日?/); if(m) return `${parseInt(m[1],10)}月${parseInt(m[2],10)}日`;
+  m = s.match(/(?:(\d{4})[\/\-年.])?\s*(\d{1,2})[\/\-月.]\s*(\d{1,2})/); if(m) return `${parseInt(m[2],10)}月${parseInt(m[3],10)}日`;
+  return s;
+}
+function parseOneTime(str){
+  let s = String(str||"").trim(); if(!s) return "";
+  s = s.replace(/[：]/g,":");
+  if(!isNaN(s) && s.match(/^\d+(\.\d+)?$/)){ const n=parseFloat(s); if(n>=0 && n<2){
+    const total=Math.round(n*24*60), H=Math.floor(total/60)%24, M=total%60; return `${pad2(H)}:${pad2(M)}`; } }
+  const ampm = /(上午|下午|AM|PM|A\.M\.|P\.M\.)/i;
+  const m = s.match(new RegExp(`(?:${ampm.source})?\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?`,"i"));
+  if(m){ const marker=(s.match(ampm)||[""])[0].toLowerCase(); let h=parseInt(m[1],10), min=parseInt(m[2],10);
+    if(marker.includes("下午") || marker.includes("pm")){ if(h<12) h+=12; }
+    else if(marker.includes("上午") || marker.includes("am")){ if(h===12) h=0; }
+    return `${pad2(h)}:${pad2(min)}`; }
+  const m2 = s.match(/(\d{1,2}):(\d{2})/); if(m2){ return `${pad2(parseInt(m2[1],10))}:${pad2(parseInt(m2[2],10))}`; }
+  return s;
+}
+function formatTimeCell(v){
+  if(v==null) return "";
+  let s = String(v).trim().replace(/\s+/g," ");
+  if(typeof v === "number"){ const o = parseExcelDateNumber(v); if(o){ return `${pad2(o.H)}:${pad2(o.M)}`; } return parseOneTime(v); }
+  s = s.replace(/[～~—–－–]|[至到]/g,"-");
+  if(s.includes("-")){ const [a,b] = s.split("-").map(t=>t.trim()); const A=parseOneTime(a), B=parseOneTime(b); if(A && B) return `${A}-${B}`; }
+  return parseOneTime(s);
+}
+</script>
+</body>
+</html>
